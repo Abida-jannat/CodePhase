@@ -14,7 +14,7 @@ function parse(toks) {
 
   const T = toks.slice(s + 1, e);
   let p = 0;
-  const pk = () => T[p];
+  const pk = (offset = 0) => T[p + offset];
   const nx = () => T[p++];
   const ex = (v) => {
     const t = nx();
@@ -39,22 +39,77 @@ function parse(toks) {
     return l;
   };
   const term = () => bin(["*", "/", "%"], prim);
-  function expr() { return bin(["+", "-"], term); }
+  const addExpr = () => bin(["+", "-"], term);
+  function expr() { return bin(["<", ">", "<=", ">=", "==", "!=", "&&", "||"], addExpr); }
 
-  const out = [];
-  while (p < T.length) {
-    const t = nx();
-    if (t.v === "return") { while (pk() && pk().v !== ";") p++; ex(";"); continue; }
-
-    if (["int", "float", "double"].includes(t.v)) {
-      const n = nx();
-      if (!n || n.t !== "Identifier") throw new Error(`Syntax error at line ${t.line}: expected variable name after '${t.v}'`);
-      let init = null;
-      if (pk() && pk().v === "=") { p++; init = expr(); }
-      ex(";");
-      out.push({ k: "Decl", ty: t.v, n: n.v, init });
-      continue;
+  function parseBlock() {
+    if (pk() && pk().v === "{") {
+      ex("{");
+      const stmts = [];
+      while (pk() && pk().v !== "}") stmts.push(parseStmt());
+      ex("}");
+      return stmts;
     }
+    return [parseStmt()];
+  }
+
+  function parseStmt() {
+    const t = nx();
+    if (t.v === "return") { while (pk() && pk().v !== ";") p++; ex(";"); return { k: "Return" }; }
+
+    // Single & multiple variable declarations: int a = 10; or int a, b;
+    if (["int", "float", "double", "char", "long", "short", "boolean", "String"].includes(t.v)) {
+      const decls = [];
+      while (true) {
+        const n = nx();
+        if (!n || n.t !== "Identifier") throw new Error(`Syntax error at line ${t.line}: expected variable name after '${t.v}'`);
+        let init = null;
+        if (pk() && pk().v === "=") { p++; init = expr(); }
+        decls.push({ k: "Decl", ty: t.v, n: n.v, init });
+        if (pk() && pk().v === ",") { p++; continue; }
+        break;
+      }
+      ex(";");
+      return decls.length === 1 ? decls[0] : { k: "MultiDecl", decls };
+    }
+
+    // Java Scanner declaration: Scanner sc = new Scanner(System.in);
+    if (t.v === "Scanner") {
+      while (pk() && pk().v !== ";") p++;
+      ex(";");
+      return { k: "ScannerInit" };
+    }
+
+    // C input: scanf("%d %d", &a, &b);
+    if (t.v === "scanf") {
+      ex("(");
+      const f = nx();
+      if (!f || f.t !== "String") throw new Error(`Syntax error at line ${t.line}: scanf needs a format string`);
+      const vars = [];
+      while (pk() && pk().v === ",") {
+        p++;
+        if (pk() && pk().v === "&") p++;
+        const v = nx();
+        if (!v || v.t !== "Identifier") throw new Error(`Syntax error at line ${t.line}: expected variable in scanf`);
+        vars.push(v.v);
+      }
+      ex(")"); ex(";");
+      return { k: "Input", st: "scanf", vars };
+    }
+
+    // C++ input: cin >> a >> b;
+    if (t.v === "cin") {
+      const vars = [];
+      while (pk() && pk().v === ">>") {
+        p++;
+        const v = nx();
+        if (!v || v.t !== "Identifier") throw new Error(`Syntax error at line ${t.line}: expected variable after '>>'`);
+        vars.push(v.v);
+      }
+      ex(";");
+      return { k: "Input", st: "cin", vars };
+    }
+
     if (t.v === "printf") {
       ex("(");
       const f = nx();
@@ -62,8 +117,7 @@ function parse(toks) {
       const a = [];
       while (pk() && pk().v === ",") { p++; a.push(expr()); }
       ex(")"); ex(";");
-      out.push({ k: "Print", st: "printf", fmt: f.v.slice(1, -1), a });
-      continue;
+      return { k: "Print", st: "printf", fmt: f.v.slice(1, -1), a };
     }
     if (t.v === "cout") {
       const a = [];
@@ -73,8 +127,7 @@ function parse(toks) {
         else a.push(expr());
       }
       ex(";");
-      out.push({ k: "Print", st: "cout", a });
-      continue;
+      return { k: "Print", st: "cout", a };
     }
     if (t.v === "System") {
       ex("."); ex("out"); ex(".");
@@ -82,17 +135,73 @@ function parse(toks) {
       ex("(");
       const a = pk() && pk().v !== ")" ? [expr()] : [];
       ex(")"); ex(";");
-      out.push({ k: "Print", st: f.v, a });
-      continue;
+      return { k: "Print", st: f.v, a };
     }
+
+    // If / Else statement
+    if (t.v === "if") {
+      ex("("); const cond = expr(); ex(")");
+      const thenB = parseBlock();
+      let elseB = [];
+      if (pk() && pk().v === "else") { p++; elseB = parseBlock(); }
+      return { k: "If", cond, thenB, elseB };
+    }
+
+    // While loop
+    if (t.v === "while") {
+      ex("("); const cond = expr(); ex(")");
+      const body = parseBlock();
+      return { k: "While", cond, body };
+    }
+
+    // For loop
+    if (t.v === "for") {
+      ex("(");
+      const init = pk() && pk().v !== ";" ? parseStmt() : (ex(";"), null);
+      const cond = pk() && pk().v !== ";" ? expr() : { k: "Num", v: 1, f: false };
+      ex(";");
+      let step = null;
+      if (pk() && pk().v !== ")") {
+        const id = nx();
+        if (pk() && (pk().v === "++" || pk().v === "--")) {
+          const op = nx().v[0];
+          step = { k: "Assign", n: id.v, e: { k: "Bin", o: op, l: { k: "Var", n: id.v }, r: { k: "Num", v: 1, f: false } } };
+        } else {
+          ex("=");
+          step = { k: "Assign", n: id.v, e: expr() };
+        }
+      }
+      ex(")");
+      const body = parseBlock();
+      return { k: "For", init, cond, step, body };
+    }
+
+    // Assignment, Java Scanner nextInt(), or i++ / i--
     if (t.t === "Identifier") {
+      if (pk() && (pk().v === "++" || pk().v === "--")) {
+        const op = nx().v[0];
+        ex(";");
+        return { k: "Assign", n: t.v, e: { k: "Bin", o: op, l: { k: "Var", n: t.v }, r: { k: "Num", v: 1, f: false } } };
+      }
       ex("=");
+      // Java Scanner: a = sc.nextInt();
+      if (pk() && pk().t === "Identifier" && pk(1) && pk(1).v === ".") {
+        while (pk() && pk().v !== ";") p++;
+        ex(";");
+        return { k: "Input", st: "Scanner", vars: [t.v] };
+      }
       const x = expr();
       ex(";");
-      out.push({ k: "Assign", n: t.v, e: x });
-      continue;
+      return { k: "Assign", n: t.v, e: x };
     }
     throw new Error(`Syntax error at line ${t.line}: unexpected '${t.v}' (not supported by the phase analyzer yet)`);
+  }
+
+  const out = [];
+  while (p < T.length) {
+    const stmt = parseStmt();
+    if (stmt.k === "MultiDecl") out.push(...stmt.decls);
+    else if (stmt.k !== "Return" && stmt.k !== "ScannerInit") out.push(stmt);
   }
   return out;
 }
@@ -106,6 +215,10 @@ function toTree(n) {
   if (n.k === "Bin") return { l: `Binary (${n.o})`, c: [toTree(n.l), toTree(n.r)] };
   if (n.k === "Decl") return { l: `Declaration (${n.ty} ${n.n})`, c: n.init ? [toTree(n.init)] : [] };
   if (n.k === "Assign") return { l: `Assignment (${n.n} =)`, c: [toTree(n.e)] };
+  if (n.k === "Input") return { l: `Input (${n.st}: ${n.vars.join(", ")})`, c: [] };
+  if (n.k === "If") return { l: "If Statement", c: [toTree(n.cond), ...n.thenB.map(toTree), ...(n.elseB.length ? [{ l: "Else", c: n.elseB.map(toTree) }] : [])] };
+  if (n.k === "While") return { l: "While Loop", c: [toTree(n.cond), ...n.body.map(toTree)] };
+  if (n.k === "For") return { l: "For Loop", c: [toTree(n.cond), ...n.body.map(toTree)] };
   return {
     l: `Print (${n.st})`,
     c: (n.fmt !== undefined ? [{ l: `Format "${n.fmt}"`, c: [] }] : []).concat(n.a.map(toTree)),

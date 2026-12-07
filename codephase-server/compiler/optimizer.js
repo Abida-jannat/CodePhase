@@ -5,11 +5,18 @@ const calc = (o, l, r) => {
     : o === "-" ? l.v - r.v
     : o === "*" ? l.v * r.v
     : o === "/" ? (f ? l.v / r.v : Math.trunc(l.v / r.v))
-    : l.v % r.v;
+    : o === "%" ? l.v % r.v
+    : o === "<" ? +(l.v < r.v)
+    : o === ">" ? +(l.v > r.v)
+    : o === "<=" ? +(l.v <= r.v)
+    : o === ">=" ? +(l.v >= r.v)
+    : o === "==" ? +(l.v === r.v)
+    : +(l.v !== r.v);
   return { v, f };
 };
 
 function fold(e, env) {
+  if (!e) return e;
   if (e.k === "Var") return env[e.n] ? { ...env[e.n] } : e;
   if (e.k === "Bin") {
     const l = fold(e.l, env), r = fold(e.r, env);
@@ -29,12 +36,17 @@ function propagate(prog) {
       if (i && i.k === "Num") env[s.n] = i; else delete env[s.n];
       return { ...s, init: i };
     }
+    if (s.k === "Input") {
+      s.vars.forEach((v) => delete env[v]);
+      return s;
+    }
     if (s.k === "Assign") {
       const x = fold(s.e, env);
       if (x.k === "Num") env[s.n] = x; else delete env[s.n];
       return { ...s, e: x };
     }
-    return { ...s, a: s.a.map((x) => fold(x, env)) };
+    if (s.k === "Print") return { ...s, a: s.a.map((x) => fold(x, env)) };
+    return s;
   });
 }
 
@@ -48,8 +60,16 @@ function dce(p) {
       if (e.k === "Var") used.add(e.n);
       if (e.k === "Bin") { vs(e.l); vs(e.r); }
     };
-    p.forEach((s) => { vs(s.init); vs(s.e); (s.a || []).forEach(vs); });
-    const q = p.filter((s) => s.k === "Print" || used.has(s.n));
+    const scan = (list) => list.forEach((s) => {
+      if (!s) return;
+      vs(s.init); vs(s.e); vs(s.cond);
+      (s.a || []).forEach(vs);
+      if (s.thenB) scan(s.thenB);
+      if (s.elseB) scan(s.elseB);
+      if (s.body) scan(s.body);
+    });
+    scan(p);
+    const q = p.filter((s) => ["Print", "Input", "If", "While", "For"].includes(s.k) || used.has(s.n));
     if (q.length !== p.length) { changed = true; p = q; }
   }
   return p;

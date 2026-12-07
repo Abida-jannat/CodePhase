@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Play, RotateCcw, Code2, Terminal, Trash2, Lightbulb, ArrowRight,
 } from "lucide-react";
@@ -19,51 +19,62 @@ export default function HomePage() {
   const [hasError, setHasError] = useState(false);
   const [loading, setLoading] = useState(false);
   const [online, setOnline] = useState(null);
-  const [phases, setPhases] = useState(null);// null = checking
+  const [phases, setPhases] = useState(null);
+  const inputRef = useRef(null);
 
   useEffect(() => {
     checkHealth().then(setOnline);
   }, []);
-function changeLanguage(nextLanguage) {
-  setLanguage(nextLanguage);
-  setCode(defaultCodes[nextLanguage]);
-  setOutput("");
-  setHasError(false);
-  setPhases(null);
-}
 
-function resetEditor() {
-  setCode(defaultCodes[language]);
-  setInput("");
-  setOutput("");
-  setHasError(false);
-  setPhases(null);
-}
-
-async function runProgram() {
-  setLoading(true);
-  setOutput("");
-  setPhases(null);
-  try {
-    const [result, phaseResult] = await Promise.all([
-      runCode(language, code, input),
-      getPhases(language, code),
-    ]);
-    setOutput(result.output);
-    setHasError(!result.ok);
-    setPhases(
-      phaseResult.failedAt === undefined
-        ? { failedAt: 1, error: phaseResult.error || "Phase analysis request failed" }
-        : phaseResult
-    );
-    setOnline(true);
-  } catch {
-    setOutput("Cannot reach the server.\nIs it running on port 5000? (cd codephase-server, npm run dev)");
-    setHasError(true);
-    setOnline(false);
+  function changeLanguage(nextLanguage) {
+    setLanguage(nextLanguage);
+    setCode(defaultCodes[nextLanguage]);
+    setOutput("");
+    setHasError(false);
+    setPhases(null);
   }
-  setLoading(false);
-}
+
+  function resetEditor() {
+    setCode(defaultCodes[language]);
+    setInput("");
+    setOutput("");
+    setHasError(false);
+    setPhases(null);
+  }
+
+  async function runProgram() {
+    const requiresInput = /\b(scanf|cin|nextInt|nextDouble|nextFloat|nextLine|next)\b/.test(code);
+    if (requiresInput && !input.trim()) {
+      setHasError(true);
+      setOutput("Input required first!\nPlease enter your input values in the 'Input (stdin)' box (e.g. 10 20), then click 'Run Code'.");
+      inputRef.current?.focus();
+      return;
+    }
+
+    setLoading(true);
+    setOutput("");
+    setPhases(null);
+    try {
+      const [result, phaseResult] = await Promise.all([
+        runCode(language, code, input),
+        getPhases(language, code),
+      ]);
+      setOutput(result.output);
+      setHasError(!result.ok);
+      setPhases(
+        phaseResult.failedAt === undefined
+          ? { failedAt: 1, error: phaseResult.error || "Phase analysis request failed" }
+          : phaseResult
+      );
+      setOnline(true);
+    } catch {
+      setOutput("Cannot reach the server.\nIs it running on port 5000? (cd codephase-server, npm run dev)");
+      setHasError(true);
+      setOnline(false);
+    }
+    setLoading(false);
+  }
+
   return (
     <main className="min-h-screen overflow-hidden bg-[#0c0f19] text-slate-100">
       <Navbar />
@@ -141,6 +152,7 @@ async function runProgram() {
                   <h2 className="font-bold">Input (stdin)</h2>
                 </div>
                 <textarea
+                  ref={inputRef}
                   value={input}
                   onChange={(event) => setInput(event.target.value)}
                   rows={5}

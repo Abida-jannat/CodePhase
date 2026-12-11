@@ -1,80 +1,250 @@
-// Phase 5: Optimization - constant folding, constant propagation, dead code elimination
-const calc = (o, l, r) => {
-  const f = l.f || r.f;
-  const v = o === "+" ? l.v + r.v
-    : o === "-" ? l.v - r.v
-    : o === "*" ? l.v * r.v
-    : o === "/" ? (f ? l.v / r.v : Math.trunc(l.v / r.v))
-    : o === "%" ? l.v % r.v
-    : o === "<" ? +(l.v < r.v)
-    : o === ">" ? +(l.v > r.v)
-    : o === "<=" ? +(l.v <= r.v)
-    : o === ">=" ? +(l.v >= r.v)
-    : o === "==" ? +(l.v === r.v)
-    : +(l.v !== r.v);
-  return { v, f };
-};
 
-function fold(e, env) {
-  if (!e) return e;
-  if (e.k === "Var") return env[e.n] ? { ...env[e.n] } : e;
-  if (e.k === "Bin") {
-    const l = fold(e.l, env), r = fold(e.r, env);
-    if (l.k === "Num" && r.k === "Num" && !((e.o === "/" || e.o === "%") && r.v === 0)) {
-      return { k: "Num", ...calc(e.o, l, r) };
-    }
-    return { k: "Bin", o: e.o, l, r };
+function calculate(operator, left, right) {
+
+  const isFloat = left.f || right.f;
+  let result;
+
+  switch (operator) {
+    case "+":
+      result = left.v + right.v;
+      break;
+
+    case "-":
+      result = left.v - right.v;
+      break;
+
+    case "*":
+      result = left.v * right.v;
+      break;
+
+    case "/":
+      result = isFloat
+        ? left.v / right.v
+        : Math.trunc(left.v / right.v);
+      break;
+
+    case "%":
+      result = left.v % right.v;
+      break;
+
+    case "<":
+      result = left.v < right.v ? 1 : 0;
+      break;
+
+    case ">":
+      result = left.v > right.v ? 1 : 0;
+      break;
+
+    case "<=":
+      result = left.v <= right.v ? 1 : 0;
+      break;
+
+    case ">=":
+      result = left.v >= right.v ? 1 : 0;
+      break;
+
+    case "==":
+      result = left.v === right.v ? 1 : 0;
+      break;
+
+    case "!=":
+      result = left.v !== right.v ? 1 : 0;
+      break;
+
+    default:
+      throw new Error("Unknown operator: " + operator);
   }
-  return e;
+
+  return { v: result, f: isFloat };
 }
 
-function propagate(prog) {
-  const env = {};
-  return prog.map((s) => {
-    if (s.k === "Decl") {
-      const i = s.init && fold(s.init, env);
-      if (i && i.k === "Num") env[s.n] = i; else delete env[s.n];
-      return { ...s, init: i };
+
+function fold(expression, variables) {
+
+  if (!expression) return expression;
+
+  if (expression.k === "Var") {
+    return variables[expression.n]
+      ? { ...variables[expression.n] }
+      : expression;
+  }
+
+  if (expression.k === "Bin") {
+
+    const left = fold(expression.l, variables);
+    const right = fold(expression.r, variables);
+
+    if (
+      left.k === "Num" &&
+      right.k === "Num" &&
+      !(
+        (expression.o === "/" || expression.o === "%") &&
+        right.v === 0
+      )
+    ) {
+      return {
+        k: "Num",
+        ...calculate(expression.o, left, right)
+      };
     }
-    if (s.k === "Input") {
-      s.vars.forEach((v) => delete env[v]);
-      return s;
+
+    return {
+      k: "Bin",
+      o: expression.o,
+      l: left,
+      r: right
+    };
+  }
+
+  return expression;
+}
+
+
+function propagate(program) {
+
+  const variables = {};
+
+  return program.map((statement) => {
+
+    if (statement.k === "Decl") {
+
+      const initialValue = statement.init
+        ? fold(statement.init, variables)
+        : null;
+
+      if (initialValue && initialValue.k === "Num") {
+        variables[statement.n] = initialValue;
+      } else {
+        delete variables[statement.n];
+      }
+
+      return {
+        ...statement,
+        init: initialValue
+      };
     }
-    if (s.k === "Assign") {
-      const x = fold(s.e, env);
-      if (x.k === "Num") env[s.n] = x; else delete env[s.n];
-      return { ...s, e: x };
+
+    if (statement.k === "Input") {
+
+      statement.vars.forEach((name) => {
+        delete variables[name];
+      });
+
+      return statement;
     }
-    if (s.k === "Print") return { ...s, a: s.a.map((x) => fold(x, env)) };
-    return s;
+
+    if (statement.k === "Assign") {
+
+      const value = fold(statement.e, variables);
+
+      if (value.k === "Num") {
+        variables[statement.n] = value;
+      } else {
+        delete variables[statement.n];
+      }
+
+      return {
+        ...statement,
+        e: value
+      };
+    }
+
+    if (statement.k === "Print") {
+
+      return {
+        ...statement,
+        a: statement.a.map((item) =>
+          fold(item, variables)
+        )
+      };
+    }
+
+    return statement;
   });
 }
 
-function dce(p) {
+function removeDeadCode(program) {
+
   let changed = true;
+
   while (changed) {
+
     changed = false;
-    const used = new Set();
-    const vs = (e) => {
-      if (!e) return;
-      if (e.k === "Var") used.add(e.n);
-      if (e.k === "Bin") { vs(e.l); vs(e.r); }
-    };
-    const scan = (list) => list.forEach((s) => {
-      if (!s) return;
-      vs(s.init); vs(s.e); vs(s.cond);
-      (s.a || []).forEach(vs);
-      if (s.thenB) scan(s.thenB);
-      if (s.elseB) scan(s.elseB);
-      if (s.body) scan(s.body);
+    const usedVariables = new Set();
+    function findVariables(expression) {
+
+      if (!expression) return;
+
+      if (expression.k === "Var") {
+        usedVariables.add(expression.n);
+      }
+
+      if (expression.k === "Bin") {
+        findVariables(expression.l);
+        findVariables(expression.r);
+      }
+    }
+    function scanStatements(statements) {
+
+      statements.forEach((statement) => {
+
+        if (!statement) return;
+
+        findVariables(statement.init);
+        findVariables(statement.e);
+        findVariables(statement.cond);
+
+        (statement.a || []).forEach(findVariables);
+
+        if (statement.thenB) {
+          scanStatements(statement.thenB);
+        }
+
+        if (statement.elseB) {
+          scanStatements(statement.elseB);
+        }
+
+        if (statement.body) {
+          scanStatements(statement.body);
+        }
+      });
+    }
+
+    scanStatements(program);
+
+    // Remove unused declarations and assignments
+    const optimizedProgram = program.filter((statement) => {
+
+      const importantStatements = [
+        "Print",
+        "Input",
+        "If",
+        "While",
+        "For"
+      ];
+
+      return (
+        importantStatements.includes(statement.k) ||
+        usedVariables.has(statement.n)
+      );
     });
-    scan(p);
-    const q = p.filter((s) => ["Print", "Input", "If", "While", "For"].includes(s.k) || used.has(s.n));
-    if (q.length !== p.length) { changed = true; p = q; }
+
+    if (optimizedProgram.length !== program.length) {
+      changed = true;
+      program = optimizedProgram;
+    }
   }
-  return p;
+
+  return program;
 }
 
-const optimizeProgram = (prog) => dce(propagate(prog));
+function optimizeProgram(program) {
+
+  const propagatedProgram = propagate(program);
+  const optimizedProgram = removeDeadCode(propagatedProgram);
+
+  return optimizedProgram;
+}
 
 module.exports = { optimizeProgram };
+

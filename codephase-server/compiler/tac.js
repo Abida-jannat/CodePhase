@@ -1,65 +1,174 @@
-// Phase 4: Intermediate code generation - three-address code
 function genTAC(prog) {
   const code = [];
-  let n = 0, lbl = 0;
-  const g = (e) => {
+
+  let tempCount = 0;
+  let labelCount = 0;
+
+  function generateExpression(e) {
     if (e.k === "Num") return String(e.v);
     if (e.k === "Str") return `"${e.v}"`;
     if (e.k === "Var") return e.n;
-    const a = g(e.l), b = g(e.r), t = "t" + ++n;
-    code.push({ d: t, a, o: e.o, b });
-    return t;
-  };
-  function emit(stmts) {
-    for (const s of stmts) {
+
+    const left = generateExpression(e.l);
+    const right = generateExpression(e.r);
+
+    const temp = "t" + (++tempCount);
+
+    code.push({
+      d: temp,
+      a: left,
+      o: e.o,
+      b: right
+    });
+
+    return temp;
+  }
+
+  function generateStatements(statements) {
+    for (const s of statements) {
+
       if (!s) continue;
-      if (s.k === "Decl" && s.init) code.push({ d: s.n, a: g(s.init) });
-      else if (s.k === "Input") s.vars.forEach((v) => code.push({ inp: v, st: s.st }));
-      else if (s.k === "Assign") code.push({ d: s.n, a: g(s.e) });
-      else if (s.k === "Print") { const p = s.a.map(g); code.push({ p, st: s.st, fmt: s.fmt }); }
+
+      if (s.k === "Decl" && s.init) {
+        code.push({
+          d: s.n,
+          a: generateExpression(s.init)
+        });
+      }
+      else if (s.k === "Input") {
+        for (const variable of s.vars) {
+          code.push({
+            inp: variable,
+            st: s.st
+          });
+        }
+      }
+      else if (s.k === "Assign") {
+        code.push({
+          d: s.n,
+          a: generateExpression(s.e)
+        });
+      }
+
+      else if (s.k === "Print") {
+        const values = s.a.map(generateExpression);
+
+        code.push({
+          p: values,
+          st: s.st,
+          fmt: s.fmt
+        });
+      }
+
       else if (s.k === "If") {
-        const c = g(s.cond), l1 = "L" + ++lbl, l2 = "L" + ++lbl;
-        code.push({ ifFalse: c, goto: l1 });
-        emit(s.thenB);
-        if (s.elseB.length) code.push({ goto: l2 });
-        code.push({ label: l1 });
-        if (s.elseB.length) { emit(s.elseB); code.push({ label: l2 }); }
-      } else if (s.k === "While") {
-        const l1 = "L" + ++lbl, l2 = "L" + ++lbl;
-        code.push({ label: l1 });
-        const c = g(s.cond);
-        code.push({ ifFalse: c, goto: l2 });
-        emit(s.body);
-        code.push({ goto: l1 }, { label: l2 });
-      } else if (s.k === "For") {
-        if (s.init) emit([s.init]);
-        const l1 = "L" + ++lbl, l2 = "L" + ++lbl;
-        code.push({ label: l1 });
-        const c = g(s.cond);
-        code.push({ ifFalse: c, goto: l2 });
-        emit(s.body);
-        if (s.step) emit([s.step]);
-        code.push({ goto: l1 }, { label: l2 });
+        const condition = generateExpression(s.cond);
+
+        const elseLabel = "L" + (++labelCount);
+        const endLabel = "L" + (++labelCount);
+
+        code.push({
+          ifFalse: condition,
+          goto: elseLabel
+        });
+
+        generateStatements(s.thenB);
+
+        if (s.elseB.length > 0) {
+          code.push({ goto: endLabel });
+        }
+
+        code.push({ label: elseLabel });
+
+        if (s.elseB.length > 0) {
+          generateStatements(s.elseB);
+          code.push({ label: endLabel });
+        }
+      }
+
+      else if (s.k === "While") {
+        const startLabel = "L" + (++labelCount);
+        const endLabel = "L" + (++labelCount);
+
+        code.push({ label: startLabel });
+
+        const condition = generateExpression(s.cond);
+
+        code.push({
+          ifFalse: condition,
+          goto: endLabel
+        });
+
+        generateStatements(s.body);
+
+        code.push({ goto: startLabel });
+        code.push({ label: endLabel });
+      }
+
+      else if (s.k === "For") {
+        if (s.init) {
+          generateStatements([s.init]);
+        }
+
+        const startLabel = "L" + (++labelCount);
+        const endLabel = "L" + (++labelCount);
+
+        code.push({ label: startLabel });
+
+        const condition = generateExpression(s.cond);
+
+        code.push({
+          ifFalse: condition,
+          goto: endLabel
+        });
+
+        generateStatements(s.body);
+
+        if (s.step) {
+          generateStatements([s.step]);
+        }
+
+        code.push({ goto: startLabel });
+        code.push({ label: endLabel });
       }
     }
   }
-  emit(prog);
+
+  generateStatements(prog);
+
   return code;
 }
 
-const formatTAC = (i) =>
-  i.inp
-    ? `read ${i.inp} (${i.st})`
-    : i.label
-    ? `${i.label}:`
-    : i.ifFalse
-    ? `ifFalse ${i.ifFalse} goto ${i.goto}`
-    : i.goto
-    ? `goto ${i.goto}`
-    : i.p
-    ? "print " + (i.fmt !== undefined ? [`"${i.fmt}"`] : []).concat(i.p).join(", ")
-    : i.o
-    ? `${i.d} = ${i.a} ${i.o} ${i.b}`
-    : `${i.d} = ${i.a}`;
+function formatTAC(instruction) {
+
+  if (instruction.inp) {
+    return `read ${instruction.inp} (${instruction.st})`;
+  }
+
+  if (instruction.label) {
+    return `${instruction.label}:`;
+  }
+
+  if (instruction.ifFalse) {
+    return `ifFalse ${instruction.ifFalse} goto ${instruction.goto}`;
+  }
+
+  if (instruction.goto) {
+    return `goto ${instruction.goto}`;
+  }
+
+  if (instruction.p) {
+    const values = instruction.fmt !== undefined
+      ? [`"${instruction.fmt}"`, ...instruction.p]
+      : instruction.p;
+
+    return "print " + values.join(", ");
+  }
+
+  if (instruction.o) {
+    return `${instruction.d} = ${instruction.a} ${instruction.o} ${instruction.b}`;
+  }
+
+  return `${instruction.d} = ${instruction.a}`;
+}
 
 module.exports = { genTAC, formatTAC };

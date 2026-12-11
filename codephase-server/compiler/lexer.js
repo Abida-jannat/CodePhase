@@ -1,7 +1,4 @@
-
 // Phase 1: Lexical Analysis
-// Converts source code into tokens
-
 const KEYWORDS = new Set([
   "int", "float", "double", "char", "void", "return",
   "class", "public", "private", "protected", "static",
@@ -15,59 +12,129 @@ const KEYWORDS = new Set([
   "throw", "throws"
 ]);
 
-// Recognize comments, strings, numbers, identifiers and operators
-const RE =
-  /\s*(?:(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(#[^\n]*)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|(\d+\.?\d*)|([A-Za-z_]\w*)|(<<=|>>=|\+\+|--|->|::|&&|\|\||==|!=|<=|>=|\+=|-=|\*=|\/=|%=|&=|\|=|\^=|<<|>>|[+\-*/%=<>(){};,.%\[\]&|!^~?:]))/y;
 
-const count = (s) => (s.match(/\n/g) || []).length;
+const OPERATORS = /^(<<=|>>=|\+\+|--|->|::|&&|\|\||==|!=|<=|>=|\+=|-=|\*=|\/=|%=|&=|\|=|\^=|<<|>>|[+\-*/%=<>(){};,.%\[\]&|!^~?:])/;
 
-function lex(src) {
+function countLines(text) {
+  return (text.match(/\n/g) || []).length;
+}
+
+// Main lexer function
+function lex(source) {
   const tokens = [];
 
-  let i = 0;
+  let position = 0;
   let line = 1;
 
-  while (i < src.length) {
-    if (!/\S/.test(src.slice(i))) break;
+  while (position < source.length) {
 
-    RE.lastIndex = i;
+    const remaining = source.slice(position);
 
-    const lead = src.slice(i).match(/^\s*/)[0];
+    const spaces = remaining.match(/^\s+/);
 
-    const m = RE.exec(src);
-
-    if (!m) {
-      throw new Error(
-        `Lexical error: unexpected character '${src[i + lead.length]}' at line ${line + count(lead)}`
-      );
+    if (spaces) {
+      line += countLines(spaces[0]);
+      position += spaces[0].length;
+      continue;
     }
 
-    const chunk = src.slice(i, RE.lastIndex);
-    const tokLine = line + count(lead);
+    const tokenLine = line;
 
-    line += count(chunk);
-    i = RE.lastIndex;
+    if (remaining.startsWith("//")) {
+      const comment = remaining.match(/^\/\/[^\n]*/)[0];
 
-    // Ignore comments
-    if (m[1]) continue;
+      position += comment.length;
+      continue;
+    }
 
-    const v = (m[2] || m[3] || m[4] || m[5] || m[6]).trim();
+    if (remaining.startsWith("/*")) {
+      const comment = remaining.match(/^\/\*[\s\S]*?\*\//);
 
-    const t = m[2]
-      ? "Preprocessor"
-      : m[3]
-      ? "String"
-      : m[4]
-      ? "Number"
-      : m[5]
-      ? (KEYWORDS.has(v) ? "Keyword" : "Identifier")
-      : "Operator";
+      if (!comment) {
+        throw new Error(`Unclosed comment at line ${line}`);
+      }
 
-    tokens.push({
-      t,
-      v,
-      line: tokLine
-    });
+      line += countLines(comment[0]);
+      position += comment[0].length;
+      continue;
+    }
+
+    const preprocessor = remaining.match(/^#[^\n]*/);
+
+    if (preprocessor) {
+      tokens.push({
+        t: "Preprocessor",
+        v: preprocessor[0],
+        line: tokenLine
+      });
+
+      position += preprocessor[0].length;
+      continue;
+    }
+
+    const string = remaining.match(
+      /^(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')/
+    );
+
+    if (string) {
+      tokens.push({
+        t: "String",
+        v: string[0],
+        line: tokenLine
+      });
+
+      position += string[0].length;
+      continue;
+    }
+
+    const number = remaining.match(/^\d+\.?\d*/);
+
+    if (number) {
+      tokens.push({
+        t: "Number",
+        v: number[0],
+        line: tokenLine
+      });
+
+      position += number[0].length;
+      continue;
+    }
+
+    const word = remaining.match(/^[A-Za-z_]\w*/);
+
+    if (word) {
+      const value = word[0];
+
+      const type = KEYWORDS.has(value)
+        ? "Keyword"
+        : "Identifier";
+
+      tokens.push({
+        t: type,
+        v: value,
+        line: tokenLine
+      });
+
+      position += value.length;
+      continue;
+    }
+
+    const operator = remaining.match(OPERATORS);
+
+    if (operator) {
+      tokens.push({
+        t: "Operator",
+        v: operator[0],
+        line: tokenLine
+      });
+
+      position += operator[0].length;
+      continue;
+    }
+
+    throw new Error(
+      `Lexical error: unexpected character '${source[position]}' at line ${line}`
+    );
   }
 
   return tokens;
